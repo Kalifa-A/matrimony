@@ -8,6 +8,7 @@ import {
 import { Link, useRouter } from '@/navigation';
 import { useToast } from '@/app/components/ToastProvider';
 import { useTranslations } from 'next-intl';
+import { authFetch, getStoredUser } from '@/lib/userAuth';
 
 // Define the User Type for TypeScript safety
 interface UserProfile {
@@ -52,26 +53,28 @@ export default function ProfileDetails() {
         }
 
         // 1. Fetch Profile Details
-        const profileRes = await fetch(`${API_URL}/api/auth/profile/${id}`, { credentials: 'include' });
+        const profileRes = await authFetch(`${API_URL}/api/auth/profile/${id}`);
         const profileData = await profileRes.json();
         if (profileRes.ok) {
           setProfile(profileData);
         }
 
         // 2. Check current user's payment status and if interest already sent
-        const userData = typeof window !== 'undefined' ? localStorage.getItem('user') : null;
-        if (userData) {
-          const loggedInUser = JSON.parse(userData);
-          
+        const loggedInUser = getStoredUser();
+        if (loggedInUser) {
           // Check payment status
-          const meRes = await fetch(`${API_URL}/api/auth/me`, { credentials: 'include' });
-          const meData = await meRes.json();
-          if (meRes.ok) setHasPaid(meData.hasPaid);
+          const meRes = await authFetch(`${API_URL}/api/auth/me`, { cache: 'no-store' });
+          if (meRes.ok) {
+            const meData = await meRes.json();
+            setHasPaid(meData.hasPaid);
+          }
 
           // Check interest status
-          const interestRes = await fetch(`${API_URL}/api/interests/check/${loggedInUser._id}/${id}`, { credentials: 'include' });
-          const interestData = await interestRes.json();
-          if (interestData.sent) setInterestSent(true);
+          const interestRes = await authFetch(`${API_URL}/api/interests/check/${loggedInUser._id}/${id}`);
+          if (interestRes.ok) {
+            const interestData = await interestRes.json();
+            if (interestData.sent) setInterestSent(true);
+          }
         }
 
       } catch (err) {
@@ -85,23 +88,21 @@ export default function ProfileDetails() {
   }, [id, API_URL]);
 
   const handleSendInterest = async () => {
-    const userData = typeof window !== 'undefined' ? localStorage.getItem('user') : null;
-    if (!userData) {
+    const loggedInUser = getStoredUser();
+    if (!loggedInUser) {
       showToast("Please login to send interest", 'error');
       router.push('/login');
       return;
     }
 
-    const loggedInUser = JSON.parse(userData);
     setSending(true);
 
     try {
-      const res = await fetch(`${API_URL}/api/interests/send`, {
+      const res = await authFetch(`${API_URL}/api/interests/send`, {
         method: 'POST',
         headers: { 
           'Content-Type': 'application/json'
         },
-        credentials: 'include',
         body: JSON.stringify({
           senderId: loggedInUser._id,
           receiverId: id
@@ -124,16 +125,14 @@ export default function ProfileDetails() {
   };
 
   const handleUndoInterest = async () => {
-    const userData = typeof window !== 'undefined' ? localStorage.getItem('user') : null;
-    if (!userData) return;
+    const loggedInUser = getStoredUser();
+    if (!loggedInUser) return;
 
-    const loggedInUser = JSON.parse(userData);
     setSending(true);
 
     try {
-      const res = await fetch(`${API_URL}/api/interests/undo/${loggedInUser._id}/${id}`, {
-        method: 'DELETE',
-        credentials: 'include'
+      const res = await authFetch(`${API_URL}/api/interests/undo/${loggedInUser._id}/${id}`, {
+        method: 'DELETE'
       });
 
       const data = await res.json();

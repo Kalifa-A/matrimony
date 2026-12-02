@@ -2,16 +2,17 @@
 import React, { useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from '@/navigation';
+import { authFetch } from '@/lib/userAuth';
 
 export default function PaymentPage() {
   const router = useRouter();
   const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
   useEffect(() => {
-    fetch(`${API_URL}/api/auth/me`, { credentials: 'include' })
+    authFetch(`${API_URL}/api/auth/me`, { cache: 'no-store' })
       .then(res => {
         if (res.ok) return res.json();
-        throw new Error('Not authenticated');
+        return null;
       })
       .then(data => {
         if (data && data.hasPaid) {

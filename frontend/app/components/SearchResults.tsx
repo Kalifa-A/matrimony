@@ -4,6 +4,7 @@ import { Link, useRouter } from '@/navigation';
 import { useSearchParams } from 'next/navigation';
 import { Heart, MapPin, GraduationCap, Lock, Flower2, Search, Briefcase, IndianRupee, Users } from 'lucide-react';
 import { useTranslations } from 'next-intl';
+import { authFetch, clearUserAuth, getStoredUser, verifyUserSession } from '@/lib/userAuth';
 
 interface Profile {
   _id: string;
@@ -30,7 +31,7 @@ export default function SearchResultsContent() {
   const [ageMin, setAgeMin] = useState('');
   const [ageMax, setAgeMax] = useState('');
   const [city, setCity] = useState(t('options.allCities'));
-  const [gender, setGender] = useState(t('options.allGenders'));
+  const [targetGender, setTargetGender] = useState('');
   const [maritalStatus, setMaritalStatus] = useState(t('options.anyStatus'));
   const [education, setEducation] = useState(t('options.allEducation'));
   const [salary, setSalary] = useState(t('options.anySalary'));
@@ -41,14 +42,22 @@ export default function SearchResultsContent() {
   const [hasPaid, setHasPaid] = useState(false);
   const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
-  const fetchProfiles = async () => {
+  const getOppositeGender = (userGender?: string) => {
+    const normalized = userGender?.trim().toLowerCase();
+    if (normalized === 'male') return 'Female';
+    if (normalized === 'female') return 'Male';
+    return '';
+  };
+
+  const fetchProfiles = async (overrideGender?: string) => {
     setLoading(true);
     try {
+      const effectiveGender = overrideGender !== undefined ? overrideGender : targetGender;
       const query = new URLSearchParams({
         minAge: ageMin,
         maxAge: ageMax,
         location: city !== t('options.allCities') ? city : '',
-        gender: gender !== t('options.allGenders') ? gender : '',
+        gender: effectiveGender,
         maritalStatus: maritalStatus !== t('options.anyStatus') ? maritalStatus : '',
         education: education !== t('options.allEducation') ? education : '',
         salary: salary !== t('options.anySalary') ? salary : '',
@@ -56,21 +65,19 @@ export default function SearchResultsContent() {
         assets: assets,
       }).toString();
 
-      const response = await fetch(`${API_URL}/api/auth/profiles?${query}`, {
-        credentials: 'include'
-      });
+      const response = await authFetch(`${API_URL}/api/auth/profiles?${query}`);
       const data = await response.json();
       
       if (response.ok) {
         const usersArray = Array.isArray(data) ? data : (data.users && Array.isArray(data.users) ? data.users : []);
-        const userData = typeof window !== 'undefined' ? localStorage.getItem('user') : null;
-        if (userData) {
-          const loggedInUser = JSON.parse(userData);
-          const currentId = loggedInUser._id || loggedInUser.id;
-          setProfiles(usersArray.filter((p: any) => p._id !== currentId));
-        } else {
-          setProfiles(usersArray);
-        }
+        const loggedInUser = getStoredUser();
+        const currentId = loggedInUser?._id || loggedInUser?.id;
+        const filtered = usersArray.filter((p: any) => {
+          if (currentId && p._id === currentId) return false;
+          if (effectiveGender && p.gender?.trim().toLowerCase() !== effectiveGender.toLowerCase()) return false;
+          return true;
+        });
+        setProfiles(filtered);
       }
     } catch (err) {
       console.error("Fetch error:", err);
@@ -80,30 +87,47 @@ export default function SearchResultsContent() {
   };
 
   useEffect(() => {
-    const userData = typeof window !== 'undefined' ? localStorage.getItem('user') : null;
-    if (!userData) {
-      router.replace('/login');
-      return;
+    let active = true;
+    const controller = new AbortController();
+    const storedUser = getStoredUser();
+    const initialOppositeGender = getOppositeGender(storedUser?.gender);
+
+    if (initialOppositeGender) {
+      setTargetGender(initialOppositeGender);
+      fetchProfiles(initialOppositeGender);
     }
 
-    fetchProfiles();
+    const checkSession = async () => {
+      const result = await verifyUserSession(API_URL, controller.signal);
+      if (!active || result.status === 'aborted') return;
 
-    const loggedInUser = JSON.parse(userData);
-    const userId = loggedInUser._id;
-    fetch(`${API_URL}/api/auth/me`, {
-      credentials: 'include'
-    })
-      .then(res => {
-        if (!res.ok) {
-          localStorage.removeItem('user');
-          router.replace('/login');
-          return null;
+      if (result.status === 'authenticated') {
+        setHasPaid(Boolean(result.user.hasPaid));
+        const verifiedOppositeGender = getOppositeGender(result.user.gender);
+        setTargetGender(verifiedOppositeGender);
+        if (!initialOppositeGender || verifiedOppositeGender !== initialOppositeGender) {
+          fetchProfiles(verifiedOppositeGender);
         }
-        return res.json();
-      })
-      .then(data => { if (data) setHasPaid(data.hasPaid); })
-      .catch(err => console.error('Error checking payment status:', err));
-  }, []);
+      } else if (result.status === 'unauthenticated') {
+        clearUserAuth();
+        router.replace('/login');
+      } else if (storedUser) {
+        if (!initialOppositeGender) {
+          fetchProfiles('');
+        }
+      } else {
+        // Transient error and no local user hint
+        router.replace('/login');
+      }
+    };
+
+    checkSession();
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [API_URL, router]);
 
   return (
     <div className="min-h-screen bg-[#F8FAFC]">
@@ -128,7 +152,7 @@ export default function SearchResultsContent() {
       <section className="sticky top-6 z-50 px-4 mb-16">
         <div className="max-w-6xl mx-auto">
           <div className="bg-white/80 backdrop-blur-2xl border border-white rounded-[2.5rem] p-4 shadow-[0_20px_50px_rgba(0,0,0,0.05)]">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               
               <div className="bg-gray-50/50 rounded-2xl px-4 py-2 border border-transparent focus-within:bg-white focus-within:border-[#9AD872]/30 transition-all">
                 <label className="block text-[9px] font-black uppercase text-gray-400 mb-1">{t('filters.ageRange')}</label>
@@ -137,16 +161,6 @@ export default function SearchResultsContent() {
                   <span className="text-gray-300">-</span>
                   <input type="number" placeholder={t('filters.max')} value={ageMax} onChange={(e) => setAgeMax(e.target.value)} className="w-full bg-transparent border-none p-0 focus:ring-0 text-sm font-bold" />
                 </div>
-              </div>
-
-              <div className="bg-gray-50/50 rounded-2xl px-4 py-2 border border-transparent focus-within:bg-white focus-within:border-[#9AD872]/30 transition-all">
-                <label className="block text-[9px] font-black uppercase text-gray-400 mb-1">{t('filters.lookingFor')}</label>
-                <select value={gender} onChange={(e) => setGender(e.target.value)} className="w-full bg-transparent border-none p-0 focus:ring-0 text-sm font-bold cursor-pointer">
-                  <option value={t('options.allGenders')}>{t('options.allGenders')}</option>
-                  <option value="Male">{t('options.male')}</option>
-                  <option value="Female">{t('options.female')}</option>
-                  <option value="Other">{t('options.other')}</option>
-                </select>
               </div>
 
               <div className="bg-gray-50/50 rounded-2xl px-4 py-2 border border-transparent focus-within:bg-white focus-within:border-[#9AD872]/30 transition-all">
@@ -179,7 +193,7 @@ export default function SearchResultsContent() {
                   {showMoreFilters ? t('filters.less') : t('filters.more')}
                 </button>
                 <button 
-                  onClick={fetchProfiles}
+                  onClick={() => fetchProfiles()}
                   className="flex-[1.5] bg-[#9AD872] hover:bg-[#8bc963] text-white rounded-2xl font-black text-xs uppercase tracking-tighter shadow-lg shadow-[#9AD872]/30 transition-all hover:-translate-y-0.5 active:scale-95 flex items-center justify-center gap-2"
                 >
                   {loading ? "..." : t('filters.search')}

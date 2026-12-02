@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import { Link, useRouter } from '@/navigation';
 import { useToast } from '@/app/components/ToastProvider';
 import { useTranslations } from 'next-intl';
+import { saveUserAuth } from '@/lib/userAuth';
 
 export default function Login() {
   const t = useTranslations('login');
@@ -32,10 +33,8 @@ export default function Login() {
       const data = await response.json();
       
       if (response.ok) {
-        // Save user basic info to localStorage (Safe, non-sensitive)
-        if (data.user) {
-          localStorage.setItem('user', JSON.stringify(data.user));
-        }
+        // Save user basic info and token fallback for cross-domain / cookie-restricted browsers
+        saveUserAuth(data.user, data.token);
 
         showToast("Welcome back!");
         router.push("/");

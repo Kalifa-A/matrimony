@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { useRouter } from '@/navigation';
 import { useToast } from '@/app/components/ToastProvider';
 import { useTranslations } from 'next-intl';
+import { saveUserAuth } from '@/lib/userAuth';
 
 export default function RegisterForm() {
   const t = useTranslations('register');
@@ -196,8 +197,12 @@ export default function RegisterForm() {
       const result = await response.json();
       if (response.ok) {
         showToast('Success! Bismillah, your profile is created.');
-        if (plan === 'premium') router.push('/payment');
-        else router.push('/login');
+        if (plan === 'premium') {
+          saveUserAuth(result.user, result.token);
+          router.push('/payment');
+        } else {
+          router.push('/login');
+        }
       } else {
         showToast(result.message || 'Registration failed', 'error');
       }

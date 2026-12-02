@@ -1,6 +1,7 @@
 "use client";
 import React, { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRouter } from '@/navigation';
+import { authFetch, clearUserAuth, getStoredUser, saveUserAuth, verifyUserSession } from '@/lib/userAuth';
 import { 
   User, Mail, Phone, MapPin, GraduationCap, 
   Briefcase, Banknote, Heart, Sparkles, 
@@ -36,9 +37,9 @@ export default function MyAccount() {
   const router = useRouter();
   const [isEditing, setIsEditing] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [interests, setInterests] = useState([]);
-  const [discoverProfiles, setDiscoverProfiles] = useState([]);
-  const [sentInterests, setSentInterests] = useState([]);
+  const [interests, setInterests] = useState<any[]>([]);
+  const [discoverProfiles, setDiscoverProfiles] = useState<any[]>([]);
+  const [sentInterests, setSentInterests] = useState<any[]>([]);
   const [hasSentInterests, setHasSentInterests] = useState(false);
   const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
@@ -64,36 +65,45 @@ export default function MyAccount() {
   });
 
   useEffect(() => {
-    const userData = localStorage.getItem('user');
-    if (!userData) {
-      router.replace('/login');
-      return;
-    }
-    const loggedInUser = JSON.parse(userData);
-    const userId = loggedInUser._id;
+    let active = true;
+    const controller = new AbortController();
+    const storedUser = getStoredUser();
 
-    fetch(`${API_URL}/api/auth/me`, { credentials: 'include' })
-      .then(res => {
-        if (!res.ok) {
-          localStorage.removeItem('user');
-          router.replace('/login');
-          return null;
-        }
-        return res.json();
-      })
-      .then(data => {
-        if (data) {
-          setProfile(data);
-          setLoading(false);
-        }
-      })
-      .catch(err => console.error("Error fetching profile:", err));
+    const loadAccount = async () => {
+      const result = await verifyUserSession(API_URL, controller.signal);
+      if (!active || result.status === 'aborted') return;
 
-    fetch(`${API_URL}/api/interests/received/${userId}`, { credentials: 'include' })
-      .then(res => res.json())
-      .then(data => setInterests(data))
-      .catch(err => console.error("Error fetching interests:", err));
-  }, []);
+      if (result.status === 'authenticated') {
+        const userData = result.user;
+        setProfile(userData as unknown as UserProfile);
+        setLoading(false);
+
+        authFetch(`${API_URL}/api/interests/received/${userData._id}`, { signal: controller.signal })
+          .then(res => (res.ok ? res.json() : []))
+          .then(data => {
+            if (active && Array.isArray(data)) setInterests(data);
+          })
+          .catch(err => {
+            if (err?.name !== 'AbortError') console.error("Error fetching interests:", err);
+          });
+      } else if (result.status === 'unauthenticated') {
+        clearUserAuth();
+        router.replace('/login');
+      } else if (storedUser) {
+        setProfile(prev => ({ ...prev, ...(storedUser as Partial<UserProfile>) }));
+        setLoading(false);
+      } else {
+        router.replace('/login');
+      }
+    };
+
+    loadAccount();
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [API_URL, router]);
 
   useEffect(() => {
     if (profile._id) {
@@ -103,9 +113,9 @@ export default function MyAccount() {
           if (profile.gender) {
             query = `?gender=${profile.gender === 'Male' ? 'Female' : 'Male'}`;
           }
-          const res = await fetch(`${API_URL}/api/auth/profiles${query}`, { credentials: 'include' });
+          const res = await authFetch(`${API_URL}/api/auth/profiles${query}`);
           const data = await res.json();
-          const sentRes = await fetch(`${API_URL}/api/interests/sent/${profile._id}`, { credentials: 'include' });
+          const sentRes = await authFetch(`${API_URL}/api/interests/sent/${profile._id}`);
           const sentInterestData = await sentRes.json();
           setSentInterests(sentInterestData);
           setHasSentInterests(sentInterestData.length > 0);
@@ -123,18 +133,17 @@ export default function MyAccount() {
 
   const handleSave = async () => {
     try {
-      const response = await fetch(`${API_URL}/api/auth/update/${profile._id}`, {
+      const response = await authFetch(`${API_URL}/api/auth/update/${profile._id}`, {
         method: 'PUT',
         headers: { 
           'Content-Type': 'application/json',
         },
-        credentials: 'include',
         body: JSON.stringify(profile),
       });
       if (response.ok) {
         const updatedData = await response.json();
         setProfile(updatedData);
-        localStorage.setItem('user', JSON.stringify(updatedData));
+        saveUserAuth(updatedData);
         setIsEditing(false);
         showToast("Profile updated successfully!");
       }
@@ -149,15 +158,14 @@ export default function MyAccount() {
     formData.append('profilePhoto', e.target.files[0]);
     try {
       setLoading(true);
-      const res = await fetch(`${API_URL}/api/auth/update-photo/${profile._id}`, {
+      const res = await authFetch(`${API_URL}/api/auth/update-photo/${profile._id}`, {
         method: 'PUT',
-        credentials: 'include',
         body: formData,
       });
       if (res.ok) {
         const updatedData = await res.json();
         setProfile(updatedData);
-        localStorage.setItem('user', JSON.stringify(updatedData));
+        saveUserAuth(updatedData);
         showToast("Photo updated successfully!");
       }
     } catch (err) {

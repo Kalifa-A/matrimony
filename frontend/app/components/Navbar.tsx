@@ -5,6 +5,14 @@ import { Flower2, Heart, Sparkles, X, Menu, User, LogOut, ChevronRight } from "l
 import { clearUserSession } from "@/app/actions/userAuthActions";
 import { useTranslations } from 'next-intl';
 import LanguageSwitcher from "./LanguageSwitcher";
+import {
+  AUTH_CHANGE_EVENT,
+  authFetch,
+  clearUserAuth,
+  getAuthToken,
+  getStoredUser,
+  verifyUserSession
+} from "@/lib/userAuth";
 
 export default function Navbar() {
   const t = useTranslations('Navbar');
@@ -16,40 +24,66 @@ export default function Navbar() {
   const navRef = useRef<HTMLDivElement>(null);
   
   const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
-
-  if (pathname?.startsWith("/admin")) return null;
+  const isAdminRoute = pathname?.startsWith("/admin");
 
   useEffect(() => {
-    const checkAuth = async () => {
-      const userHint = localStorage.getItem('user');
-      if (!userHint) {
-        setIsLoggedIn(false);
-        setUser(null);
-        return;
-      }
+    if (isAdminRoute) return;
 
-      try {
-        const res = await fetch(`${API_URL}/api/auth/me`, {
-          credentials: 'include'
-        });
-        if (res.ok) {
-          const data = await res.json();
-          setIsLoggedIn(true);
-          setUser(data);
-        } else {
-          localStorage.removeItem('user');
+    let active = true;
+    let currentController: AbortController | null = null;
+
+    const checkAuth = async () => {
+      if (currentController) {
+        currentController.abort();
+      }
+      const controller = new AbortController();
+      currentController = controller;
+
+      const userHint = getStoredUser<{ name: string; _id?: string; hasPaid?: boolean }>();
+      const tokenHint = getAuthToken();
+
+      if (!userHint && !tokenHint) {
+        if (active) {
           setIsLoggedIn(false);
           setUser(null);
         }
-      } catch (e) {
+        return;
+      }
+
+      if (userHint && active) {
+        setIsLoggedIn(true);
+        setUser(prev => prev ?? userHint);
+      }
+
+      const result = await verifyUserSession(API_URL, controller.signal);
+      if (!active || result.status === 'aborted') return;
+
+      if (result.status === 'authenticated') {
+        setIsLoggedIn(true);
+        setUser(result.user);
+      } else if (result.status === 'unauthenticated') {
+        clearUserAuth();
         setIsLoggedIn(false);
+        setUser(null);
+      } else if (userHint) {
+        // Keep user logged in on transient 429/5xx/network errors
+        setIsLoggedIn(true);
+        setUser(prev => prev ?? userHint);
       }
     };
 
     checkAuth();
     window.addEventListener('storage', checkAuth);
-    return () => window.removeEventListener('storage', checkAuth);
-  }, [pathname, API_URL]);
+    window.addEventListener(AUTH_CHANGE_EVENT, checkAuth);
+    return () => {
+      active = false;
+      if (currentController) {
+        currentController.abort();
+      }
+      window.removeEventListener('storage', checkAuth);
+      window.removeEventListener(AUTH_CHANGE_EVENT, checkAuth);
+    };
+  }, [pathname, API_URL, isAdminRoute]);
 
   // Close menu on navigation
   useEffect(() => { 
@@ -91,13 +125,20 @@ export default function Navbar() {
   }, [menuOpen]);
 
   const handleLogout = async () => {
+    try {
+      await authFetch(`${API_URL}/api/auth/logout`, { method: 'POST' });
+    } catch {
+      // Ignore network errors during logout
+    }
     await clearUserSession();
-    localStorage.removeItem('user');
+    clearUserAuth();
     setIsLoggedIn(false);
     setUser(null);
     setMenuOpen(false);
     router.push("/login");
   };
+
+  if (isAdminRoute) return null;
 
   const userInitial = user?.name?.charAt(0).toUpperCase() || "U";
 

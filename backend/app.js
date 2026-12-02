@@ -6,6 +6,9 @@ const rateLimit = require('express-rate-limit');
 const helmet = require('helmet');
 const app = express();
 
+// Trust reverse proxy headers (Render, Railway, Nginx) for accurate client IPs and HTTPS detection
+app.set('trust proxy', 1);
+
 // Security headers
 app.use(helmet({
   contentSecurityPolicy: {
@@ -51,6 +54,7 @@ app.use(mongoSanitize());
 const allowedOrigins = [
   process.env.FRONTEND_URL?.replace(/\/$/, ''),
   'http://localhost:3000',
+  'http://127.0.0.1:3000',
   'https://alfattahnikkah.com',
   'https://www.alfattahnikkah.com',
   'https://matrimony-rose-delta.vercel.app'
@@ -74,11 +78,11 @@ app.use((req, res, next) => {
 // Rate limiting
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 100,
+  max: 500,
   standardHeaders: true,
   legacyHeaders: false,
   message: { message: 'Too many requests from this IP, please try again later.' },
-  skip: (req) => req.originalUrl.startsWith('/api/admin')
+  skip: (req) => req.originalUrl.startsWith('/api/admin') || req.originalUrl === '/api/auth/me'
 });
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,

@@ -113,13 +113,14 @@ router.post('/register', upload.single('profilePhoto'), async (req, res) => {
       console.error('Failed to emit socket notification:', socketError);
     }
 
-    const token = jwt.sign({ id: user._id, email: user.email }, process.env.JWT_SECRET, { expiresIn: '1d' });
+    const token = jwt.sign({ id: user._id, email: user.email }, process.env.JWT_SECRET, { expiresIn: '7d' });
     setAuthCookie(res, 'user_token', token);
 
     res.status(201).json({
       message: 'Registration successful',
-      user: { _id: user._id, name: user.name, email: user.email },
-      profilePhoto: user.profilePhoto
+      user: { _id: user._id, name: user.name, email: user.email, gender: user.gender },
+      profilePhoto: user.profilePhoto,
+      token
     });
   } catch (err) {
     console.error('Register error:', err);
@@ -140,12 +141,13 @@ router.post('/login', async (req, res) => {
     const isMatch = await bcrypt.compare(password, user.password);
     if (!isMatch) return res.status(400).json({ message: 'Invalid credentials' });
 
-    const token = jwt.sign({ id: user._id, email: user.email }, process.env.JWT_SECRET, { expiresIn: '1d' });
+    const token = jwt.sign({ id: user._id, email: user.email }, process.env.JWT_SECRET, { expiresIn: '7d' });
     setAuthCookie(res, 'user_token', token);
 
     res.json({
       message: 'Login successful',
-      user: { _id: user._id, name: user.name, email: user.email }
+      user: { _id: user._id, name: user.name, email: user.email, gender: user.gender },
+      token
     });
   } catch (err) {
     console.error('Login error:', err);
@@ -167,8 +169,29 @@ router.get('/profiles', async (req, res) => {
       query.location = { $regex: escapeRegex(req.query.location), $options: 'i' };
     }
 
-    if (req.query.gender && req.query.gender !== 'All Genders') {
-      query.gender = req.query.gender;
+    // Enforce opposite-gender visibility for logged-in users (Male -> Female, Female -> Male)
+    let forcedOppositeGender = false;
+    const userToken = req.cookies?.user_token || (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.split(' ')[1] : null);
+    if (userToken) {
+      try {
+        const decoded = jwt.verify(userToken, process.env.JWT_SECRET);
+        const requester = await User.findById(decoded.id).select('gender');
+        if (requester) {
+          query._id = { $ne: requester._id };
+          const requesterGender = requester.gender?.trim().toLowerCase();
+          if (requesterGender === 'male') {
+            query.gender = { $regex: '^female$', $options: 'i' };
+            forcedOppositeGender = true;
+          } else if (requesterGender === 'female') {
+            query.gender = { $regex: '^male$', $options: 'i' };
+            forcedOppositeGender = true;
+          }
+        }
+      } catch (err) {}
+    }
+
+    if (!forcedOppositeGender && req.query.gender && req.query.gender !== 'All Genders') {
+      query.gender = { $regex: `^${escapeRegex(req.query.gender.trim())}$`, $options: 'i' };
     }
 
     if (req.query.maritalStatus && req.query.maritalStatus !== 'Any Status') {
@@ -270,7 +293,7 @@ router.get('/me', authenticateUser, async (req, res) => {
     res.json(user);
   } catch (err) {
     console.error('Me error:', err);
-    res.status(401).json({ message: 'Invalid session' });
+    res.status(500).json({ message: 'Server error' });
   }
 });
 

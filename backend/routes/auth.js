@@ -8,6 +8,7 @@ const upload = require('../config/cloudinary');
 const jwt = require('jsonwebtoken');
 const { authenticateUser } = require('../utils/auth-middleware');
 const { setAuthCookie, removeAuthCookie } = require('../utils/auth-cookies');
+const { maskProfilePhoto, streamBlurredPhoto } = require('../utils/photo-privacy');
 const Joi = require('joi');
 const sendEmail = require('../utils/emailService');
 
@@ -35,10 +36,49 @@ const loginSchema = Joi.object({
   password: Joi.string().required()
 });
 
+const updateProfileSchema = Joi.object({
+  name: Joi.string().min(2).max(50).optional(),
+  age: Joi.number().integer().min(18).max(100).optional().allow('', null),
+  maritalStatus: Joi.string().valid('Single', 'Divorced', 'Widowed', '').optional(),
+  gender: Joi.string().valid('Male', 'Female', 'Other', '').optional(),
+  job: Joi.string().max(100).optional().allow(''),
+  location: Joi.string().max(100).optional().allow(''),
+  education: Joi.string().max(100).optional().allow(''),
+  salary: Joi.string().max(50).optional().allow(''),
+  assets: Joi.string().max(200).optional().allow(''),
+  description: Joi.string().max(500).optional().allow(''),
+  height: Joi.string().max(50).optional().allow(''),
+  childrenCount: Joi.number().integer().min(0).max(20).optional().allow('', null),
+  community: Joi.string().max(100).optional().allow('')
+});
+
 const passwordRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{8,}$/;
 
 function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function escapeHtml(str) {
+  return String(str || '').replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[ch]));
+}
+
+function hashOtp(otp) {
+  return crypto.createHash('sha256').update(String(otp)).digest('hex');
+}
+
+function verifyHashedOtp(storedHash, inputOtp) {
+  if (!storedHash || !inputOtp) return false;
+  const inputHash = hashOtp(inputOtp);
+  const a = Buffer.from(storedHash, 'utf8');
+  const b = Buffer.from(inputHash, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
 
@@ -155,8 +195,53 @@ router.post('/login', async (req, res) => {
   }
 });
 
+// Server-side blurred photo proxy: NEVER exposes the raw Cloudinary URL to unpaid users
+router.get('/photo-blur/:id', async (req, res) => {
+  try {
+    const user = await User.findById(req.params.id).select('profilePhoto');
+    if (!user || !user.profilePhoto) {
+      return res.status(404).json({ message: 'Photo not found' });
+    }
+    return await streamBlurredPhoto(user.profilePhoto, res);
+  } catch (err) {
+    if (err.kind === 'ObjectId') return res.status(404).json({ message: 'Invalid Profile ID format' });
+    console.error('Blurred photo proxy error:', err);
+    return res.status(500).json({ message: 'Failed to load photo' });
+  }
+});
+
 router.get('/profiles', async (req, res) => {
   try {
+    // Require authenticated user or admin session
+    let isAdmin = false;
+    let requester = null;
+
+    const adminToken = req.cookies?.admin_token;
+    if (adminToken) {
+      try {
+        const decoded = jwt.verify(adminToken, process.env.JWT_SECRET);
+        if (decoded.role === 'admin' || decoded.role === 'superadmin') {
+          isAdmin = true;
+        }
+      } catch (err) {}
+    }
+
+    if (!isAdmin) {
+      const userToken = req.cookies?.user_token || (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.split(' ')[1] : null);
+      if (!userToken) {
+        return res.status(401).json({ message: 'Access denied. Please log in.' });
+      }
+      try {
+        const decoded = jwt.verify(userToken, process.env.JWT_SECRET);
+        requester = await User.findById(decoded.id).select('gender hasPaid');
+        if (!requester) {
+          return res.status(401).json({ message: 'Invalid session. Please log in.' });
+        }
+      } catch (err) {
+        return res.status(401).json({ message: 'Token is not valid' });
+      }
+    }
+
     const query = {};
 
     if (req.query.minAge || req.query.maxAge) {
@@ -171,23 +256,16 @@ router.get('/profiles', async (req, res) => {
 
     // Enforce opposite-gender visibility for logged-in users (Male -> Female, Female -> Male)
     let forcedOppositeGender = false;
-    const userToken = req.cookies?.user_token || (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.split(' ')[1] : null);
-    if (userToken) {
-      try {
-        const decoded = jwt.verify(userToken, process.env.JWT_SECRET);
-        const requester = await User.findById(decoded.id).select('gender');
-        if (requester) {
-          query._id = { $ne: requester._id };
-          const requesterGender = requester.gender?.trim().toLowerCase();
-          if (requesterGender === 'male') {
-            query.gender = { $regex: '^female$', $options: 'i' };
-            forcedOppositeGender = true;
-          } else if (requesterGender === 'female') {
-            query.gender = { $regex: '^male$', $options: 'i' };
-            forcedOppositeGender = true;
-          }
-        }
-      } catch (err) {}
+    if (requester) {
+      query._id = { $ne: requester._id };
+      const requesterGender = requester.gender?.trim().toLowerCase();
+      if (requesterGender === 'male') {
+        query.gender = { $regex: '^female$', $options: 'i' };
+        forcedOppositeGender = true;
+      } else if (requesterGender === 'female') {
+        query.gender = { $regex: '^male$', $options: 'i' };
+        forcedOppositeGender = true;
+      }
     }
 
     if (!forcedOppositeGender && req.query.gender && req.query.gender !== 'All Genders') {
@@ -217,11 +295,14 @@ router.get('/profiles', async (req, res) => {
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
     const skip = (page - 1) * limit;
 
-    const users = await User.find(query)
+    const rawUsers = await User.find(query)
       .select('-password -phone -email')
       .limit(limit)
       .skip(skip)
       .sort({ createdAt: -1 });
+
+    const canSeeClearPhotos = isAdmin || Boolean(requester?.hasPaid);
+    const users = rawUsers.map((u) => maskProfilePhoto(u, canSeeClearPhotos));
 
     const total = await User.countDocuments(query);
 
@@ -243,6 +324,7 @@ router.get('/profiles', async (req, res) => {
 router.get('/profile/:id', async (req, res) => {
   try {
     const targetId = req.params.id;
+    let isAuthenticated = false;
     let canSeeContact = false;
 
     // 1. Check for Admin Token
@@ -251,21 +333,23 @@ router.get('/profile/:id', async (req, res) => {
       try {
         const decoded = jwt.verify(adminToken, process.env.JWT_SECRET);
         if (decoded.role === 'admin' || decoded.role === 'superadmin') {
+          isAuthenticated = true;
           canSeeContact = true;
         }
       } catch (err) {}
     }
 
-    // 2. Check for User Token if not already allowed
-    if (!canSeeContact) {
+    // 2. Check for User Token if not already authenticated as admin
+    if (!isAuthenticated) {
       const userToken = req.cookies?.user_token || (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.split(' ')[1] : null);
       if (userToken) {
         try {
           const decoded = jwt.verify(userToken, process.env.JWT_SECRET);
+          isAuthenticated = true;
           if (decoded.id === targetId) {
             canSeeContact = true;
           } else {
-            const requester = await User.findById(decoded.id);
+            const requester = await User.findById(decoded.id).select('hasPaid');
             if (requester && requester.hasPaid) {
               canSeeContact = true;
             }
@@ -274,11 +358,15 @@ router.get('/profile/:id', async (req, res) => {
       }
     }
 
+    if (!isAuthenticated) {
+      return res.status(401).json({ message: 'Access denied. Please log in.' });
+    }
+
     const selectFields = canSeeContact ? '-password' : '-password -phone -email';
     const user = await User.findById(targetId).select(selectFields);
 
     if (!user) return res.status(404).json({ message: 'User not found' });
-    res.json(user);
+    res.json(maskProfilePhoto(user, canSeeContact));
   } catch (err) {
     console.error('Profile Fetch Error:', err);
     if (err.kind === 'ObjectId') return res.status(404).json({ message: 'Invalid Profile ID format' });
@@ -300,7 +388,18 @@ router.get('/me', authenticateUser, async (req, res) => {
 router.put('/update/:id', authenticateUser, async (req, res) => {
   try {
     if (req.user.id !== req.params.id) return res.status(403).json({ message: 'Access denied. You can only update your own profile.' });
-    const { email, phone, password, isAdminApproved, hasPaid, _id, profilePhoto, ...safeUpdates } = req.body;
+
+    const { error, value: safeUpdates } = updateProfileSchema.validate(req.body, { stripUnknown: true });
+    if (error) return res.status(400).json({ message: error.details[0].message });
+
+    if (safeUpdates.age === '' || safeUpdates.age === null) {
+      delete safeUpdates.age;
+    }
+    if (safeUpdates.maritalStatus && safeUpdates.maritalStatus !== 'Widowed') {
+      safeUpdates.childrenCount = 0;
+    } else if (safeUpdates.childrenCount === '' || safeUpdates.childrenCount === null) {
+      safeUpdates.childrenCount = 0;
+    }
 
     const updatedUser = await User.findByIdAndUpdate(req.params.id, { $set: safeUpdates }, { new: true }).select('-password');
     res.json(updatedUser);
@@ -344,7 +443,7 @@ router.post('/forgot-password', async (req, res) => {
     }
 
     const otp = crypto.randomInt(100000, 1000000).toString();
-    user.resetOtp = otp;
+    user.resetOtp = hashOtp(otp);
     user.resetOtpExpire = Date.now() + 5 * 60 * 1000;
     user.otpRequestedAt = Date.now();
     user.otpAttempts = 0; // Reset attempts on request of a new OTP
@@ -353,7 +452,7 @@ router.post('/forgot-password', async (req, res) => {
     const htmlContent = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 10px;">
         <h2 style="color: #c92c3a; text-align: center;">Al Fattah Matrimony</h2>
-        <p>Hello <strong>${user.name}</strong>,</p>
+        <p>Hello <strong>${escapeHtml(user.name)}</strong>,</p>
         <p>You requested a password reset. Use the following 6-digit OTP to proceed:</p>
         <div style="text-align: center; margin: 30px 0;">
           <span style="font-size: 32px; font-weight: bold; letter-spacing: 5px; color: #333; background: #f4f4f4; padding: 10px 20px; border-radius: 5px; border: 1px dashed #c92c3a;">${otp}</span>
@@ -399,7 +498,7 @@ router.post('/verify-otp', async (req, res) => {
       return res.status(400).json({ message: 'Too many failed attempts. Please request a new OTP.' });
     }
     
-    if (user.resetOtp !== otp) {
+    if (!verifyHashedOtp(user.resetOtp, otp)) {
       user.otpAttempts += 1;
       await user.save();
       return res.status(400).json({ message: 'Invalid OTP code.' });
@@ -434,7 +533,7 @@ router.post('/reset-password', async (req, res) => {
       return res.status(400).json({ message: 'Too many failed attempts. Please request a new OTP.' });
     }
 
-    if (user.resetOtp !== otp) {
+    if (!verifyHashedOtp(user.resetOtp, otp)) {
       user.otpAttempts += 1;
       await user.save();
       return res.status(400).json({ message: 'Invalid OTP code. Please start again.' });

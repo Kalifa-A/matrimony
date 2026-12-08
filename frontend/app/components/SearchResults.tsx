@@ -4,7 +4,7 @@ import { Link, useRouter } from '@/navigation';
 import { useSearchParams } from 'next/navigation';
 import { Heart, MapPin, GraduationCap, Lock, Flower2, Search, Briefcase, IndianRupee, Users } from 'lucide-react';
 import { useTranslations } from 'next-intl';
-import { authFetch, clearUserAuth, getStoredUser, verifyUserSession } from '@/lib/userAuth';
+import { authFetch, clearUserAuth, getStoredUser, resolvePhotoUrl, verifyUserSession } from '@/lib/userAuth';
 
 interface Profile {
   _id: string;
@@ -40,6 +40,9 @@ export default function SearchResultsContent() {
   const [showMoreFilters, setShowMoreFilters] = useState(false);
 
   const [hasPaid, setHasPaid] = useState(false);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [totalProfiles, setTotalProfiles] = useState(0);
   const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
   const getOppositeGender = (userGender?: string) => {
@@ -49,7 +52,7 @@ export default function SearchResultsContent() {
     return '';
   };
 
-  const fetchProfiles = async (overrideGender?: string) => {
+  const fetchProfiles = async (overrideGender?: string, targetPage = 1) => {
     setLoading(true);
     try {
       const effectiveGender = overrideGender !== undefined ? overrideGender : targetGender;
@@ -63,9 +66,15 @@ export default function SearchResultsContent() {
         salary: salary !== t('options.anySalary') ? salary : '',
         job: job,
         assets: assets,
+        page: String(targetPage),
       }).toString();
 
       const response = await authFetch(`${API_URL}/api/auth/profiles?${query}`);
+      if (response.status === 401) {
+        clearUserAuth();
+        router.replace('/login');
+        return;
+      }
       const data = await response.json();
       
       if (response.ok) {
@@ -78,6 +87,15 @@ export default function SearchResultsContent() {
           return true;
         });
         setProfiles(filtered);
+        if (data.pagination) {
+          setPage(data.pagination.page || targetPage);
+          setTotalPages(Math.max(data.pagination.pages || 1, 1));
+          setTotalProfiles(data.pagination.total ?? filtered.length);
+        } else {
+          setPage(targetPage);
+          setTotalPages(1);
+          setTotalProfiles(filtered.length);
+        }
       }
     } catch (err) {
       console.error("Fetch error:", err);
@@ -144,7 +162,7 @@ export default function SearchResultsContent() {
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#9AD872] opacity-75"></span>
               <span className="relative inline-flex rounded-full h-2 w-2 bg-[#9AD872]"></span>
             </span>
-            <p className="text-gray-500 font-bold uppercase tracking-widest text-[10px]">{profiles.length} {t('profilesOnline')}</p>
+            <p className="text-gray-500 font-bold uppercase tracking-widest text-[10px]">{totalProfiles || profiles.length} {t('profilesOnline')}</p>
           </div>
         </div>
       </section>
@@ -193,7 +211,7 @@ export default function SearchResultsContent() {
                   {showMoreFilters ? t('filters.less') : t('filters.more')}
                 </button>
                 <button 
-                  onClick={() => fetchProfiles()}
+                  onClick={() => fetchProfiles(undefined, 1)}
                   className="flex-[1.5] bg-[#9AD872] hover:bg-[#8bc963] text-white rounded-2xl font-black text-xs uppercase tracking-tighter shadow-lg shadow-[#9AD872]/30 transition-all hover:-translate-y-0.5 active:scale-95 flex items-center justify-center gap-2"
                 >
                   {loading ? "..." : t('filters.search')}
@@ -260,7 +278,7 @@ export default function SearchResultsContent() {
               <div className="relative aspect-[4/5] overflow-hidden rounded-[2.5rem]">
                 {user.profilePhoto ? (
                   <img 
-                    src={user.profilePhoto.startsWith('http') ? user.profilePhoto : `${API_URL}/${user.profilePhoto}`} 
+                    src={resolvePhotoUrl(user.profilePhoto, API_URL)} 
                     alt={user.name}
                     className={`absolute inset-0 w-full h-full object-cover transition-transform duration-700 group-hover:scale-105 ${!hasPaid ? 'blur-2xl scale-110' : ''}`}
                   />
@@ -316,6 +334,35 @@ export default function SearchResultsContent() {
             </div>
           ))}
         </div>
+        {!loading && totalPages > 1 && (
+          <div className="mt-14 flex items-center justify-center gap-4">
+            <button
+              onClick={() => {
+                const nextPage = Math.max(1, page - 1);
+                fetchProfiles(undefined, nextPage);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              disabled={page <= 1}
+              className="px-6 py-3 rounded-2xl font-black text-xs uppercase tracking-widest border border-gray-200 bg-white text-gray-800 hover:border-[#9AD872] hover:text-[#9AD872] disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+            >
+              Previous
+            </button>
+            <span className="text-xs font-black uppercase tracking-widest text-gray-500">
+              Page {page} of {totalPages}
+            </span>
+            <button
+              onClick={() => {
+                const nextPage = Math.min(totalPages, page + 1);
+                fetchProfiles(undefined, nextPage);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              disabled={page >= totalPages}
+              className="px-6 py-3 rounded-2xl font-black text-xs uppercase tracking-widest bg-[#9AD872] text-white hover:bg-[#8bc963] disabled:opacity-40 disabled:cursor-not-allowed shadow-lg shadow-[#9AD872]/20 transition-all"
+            >
+              Next
+            </button>
+          </div>
+        )}
         {!loading && profiles.length === 0 && (
           <div className="text-center py-40">
             <Flower2 size={40} className="mx-auto text-gray-100 mb-6" />

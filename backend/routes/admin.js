@@ -200,7 +200,7 @@ router.patch('/revoke/:id', authenticateAdmin, async (req, res) => {
 // ── PATCH /api/admin/payment/:id  (toggle hasPaid) ────────────────────────
 router.patch('/payment/:id', authenticateAdmin, async (req, res) => {
   try {
-    const user = await User.findById(req.params.id);
+    const user = await User.findById(req.params.id).select('-password');
     if (!user) return res.status(404).json({ message: 'User not found' });
 
     user.hasPaid = !user.hasPaid;
@@ -230,6 +230,14 @@ router.delete('/user/:id', authenticateAdmin, async (req, res) => {
     await SuccessStory.deleteMany({
       $or: [{ husband: userId }, { wife: userId }]
     });
+
+    // 4. Cascade delete: Remove system registration notification mentioning this user's email
+    if (user.email) {
+      await Message.deleteMany({
+        type: 'notification',
+        message: { $regex: escapeRegex(user.email), $options: 'i' }
+      });
+    }
 
     res.json({ message: 'User and all associated data deleted successfully' });
   } catch (err) {
@@ -325,14 +333,14 @@ router.get('/stats', authenticateAdmin, async (req, res) => {
     });
   } catch (err) {
     console.error('Admin /stats error details:', err);
-    res.status(500).json({ message: 'Server Error', error: err.message });
+    res.status(500).json({ message: 'Server Error' });
   }
 });
 
 // ── GET /api/admin/profile ────────────────────────────────────────────────
 router.get('/profile', authenticateAdmin, async (req, res) => {
   try {
-    const admin = await Admin.findOne().select('-password');
+    const admin = await Admin.findById(req.admin.id).select('-password');
     if (!admin) return res.status(404).json({ message: 'Admin not found' });
     res.json(admin);
   } catch (err) {
@@ -344,7 +352,7 @@ router.get('/profile', authenticateAdmin, async (req, res) => {
 router.patch('/profile', authenticateAdmin, async (req, res) => {
   try {
     const { username, email, password, currentPassword } = req.body;
-    const admin = await Admin.findOne();
+    const admin = await Admin.findById(req.admin.id);
     if (!admin) return res.status(404).json({ message: 'Admin not found' });
 
     if (!currentPassword) {

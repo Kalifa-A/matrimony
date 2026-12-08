@@ -7,6 +7,11 @@ const { server } = require('./socket');
 
 const PORT = process.env.PORT || 5000;
 
+if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 16) {
+  console.error('❌ FATAL: JWT_SECRET must be configured with at least 16 characters.');
+  process.exit(1);
+}
+
 mongoose.connect(process.env.MONGO_URI, {
   serverSelectionTimeoutMS: 5000,
   socketTimeoutMS: 45000

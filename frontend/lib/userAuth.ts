@@ -48,6 +48,13 @@ export function clearUserAuth() {
   window.dispatchEvent(new Event(AUTH_CHANGE_EVENT));
 }
 
+export function resolvePhotoUrl(photo: string | undefined | null, apiUrl: string): string {
+  if (!photo) return "";
+  if (photo.startsWith("http://") || photo.startsWith("https://")) return photo;
+  const cleanApi = apiUrl.replace(/\/$/, "");
+  return photo.startsWith("/") ? `${cleanApi}${photo}` : `${cleanApi}/${photo}`;
+}
+
 export function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   const token = getAuthToken();

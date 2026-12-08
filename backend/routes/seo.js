@@ -54,10 +54,10 @@ router.get('/:page', async (req, res) => {
     const pageKey = req.params.page;
     const data = await readJsonFile(seoContentPath);
     
-    if (data && data[pageKey]) {
+    if (data && Object.prototype.hasOwnProperty.call(data, pageKey)) {
       res.json(data[pageKey]);
     } else {
-      res.status(404).json({ message: `SEO content not found for page: ${pageKey}` });
+      res.status(404).json({ message: 'SEO content not found for requested page' });
     }
   } catch (err) {
     console.error(`Error reading SEO content for page ${req.params.page}:`, err);

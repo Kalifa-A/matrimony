@@ -8,7 +8,7 @@ import {
 import { Link, useRouter } from '@/navigation';
 import { useToast } from '@/app/components/ToastProvider';
 import { useTranslations } from 'next-intl';
-import { authFetch, getStoredUser } from '@/lib/userAuth';
+import { authFetch, clearUserAuth, getStoredUser, resolvePhotoUrl } from '@/lib/userAuth';
 
 // Define the User Type for TypeScript safety
 interface UserProfile {
@@ -54,6 +54,11 @@ export default function ProfileDetails() {
 
         // 1. Fetch Profile Details
         const profileRes = await authFetch(`${API_URL}/api/auth/profile/${id}`);
+        if (profileRes.status === 401) {
+          clearUserAuth();
+          router.replace('/login');
+          return;
+        }
         const profileData = await profileRes.json();
         if (profileRes.ok) {
           setProfile(profileData);
@@ -184,7 +189,7 @@ export default function ProfileDetails() {
                   {profile.profilePhoto ? (
                     <>
                       <img 
-                        src={profile.profilePhoto.startsWith('http') ? profile.profilePhoto : `${API_URL}/${profile.profilePhoto}`} 
+                        src={resolvePhotoUrl(profile.profilePhoto, API_URL)} 
                         alt={profile.name}
                         className={`w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110 ${!hasPaid ? 'blur-3xl scale-110 grayscale' : ''}`}
                       />

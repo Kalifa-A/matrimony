@@ -1,7 +1,7 @@
 "use client";
 import React, { useState, useEffect } from 'react';
 import { useRouter } from '@/navigation';
-import { authFetch, clearUserAuth, getStoredUser, saveUserAuth, verifyUserSession } from '@/lib/userAuth';
+import { authFetch, clearUserAuth, getStoredUser, resolvePhotoUrl, saveUserAuth, verifyUserSession } from '@/lib/userAuth';
 import { 
   User, Mail, Phone, MapPin, GraduationCap, 
   Briefcase, Banknote, Heart, Sparkles, 
@@ -107,29 +107,22 @@ export default function MyAccount() {
 
   useEffect(() => {
     if (profile._id) {
-      const fetchDiscover = async () => {
+      const fetchSentInterests = async () => {
         try {
-          let query = '';
-          if (profile.gender) {
-            query = `?gender=${profile.gender === 'Male' ? 'Female' : 'Male'}`;
-          }
-          const res = await authFetch(`${API_URL}/api/auth/profiles${query}`);
-          const data = await res.json();
           const sentRes = await authFetch(`${API_URL}/api/interests/sent/${profile._id}`);
+          if (!sentRes.ok) return;
           const sentInterestData = await sentRes.json();
-          setSentInterests(sentInterestData);
-          setHasSentInterests(sentInterestData.length > 0);
-          const sentInterestIds = Array.isArray(sentInterestData) ? sentInterestData.map((i: any) => i.receiver._id) : [];
-          const profilesList = Array.isArray(data) ? data : (data.users && Array.isArray(data.users) ? data.users : []);
-          const others = profilesList.filter((u: any) => u._id !== profile._id && !sentInterestIds.includes(u._id)).slice(0, 4);
-          setDiscoverProfiles(others);
+          if (Array.isArray(sentInterestData)) {
+            setSentInterests(sentInterestData);
+            setHasSentInterests(sentInterestData.length > 0);
+          }
         } catch (err) {
-          console.error("Error discovery profiles:", err);
+          console.error("Error fetching sent interests:", err);
         }
       };
-      fetchDiscover();
+      fetchSentInterests();
     }
-  }, [profile._id, profile.gender]);
+  }, [profile._id, API_URL]);
 
   const handleSave = async () => {
     try {
@@ -223,7 +216,7 @@ export default function MyAccount() {
                       <div className="aspect-square rounded-[2.5rem] overflow-hidden bg-gray-100 border-4 border-white shadow-xl relative">
                         {profile.profilePhoto ? (
                           <img 
-                            src={profile.profilePhoto.startsWith('http') ? profile.profilePhoto : `${API_URL}/${profile.profilePhoto}`} 
+                            src={resolvePhotoUrl(profile.profilePhoto, API_URL)} 
                             alt="Me"
                             className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110"
                           />
@@ -412,7 +405,7 @@ export default function MyAccount() {
                              {interest.sender.profilePhoto ? (
                                <>
                                  <img 
-                                   src={interest.sender.profilePhoto.startsWith('http') ? interest.sender.profilePhoto : `${API_URL}/${interest.sender.profilePhoto}`} 
+                                   src={resolvePhotoUrl(interest.sender.profilePhoto, API_URL)} 
                                    className={`w-full h-full object-cover ${!profile.hasPaid ? 'blur-md' : ''}`}
                                    alt="Sender"
                                  />
@@ -456,7 +449,7 @@ export default function MyAccount() {
                      <div key={user._id} className="group relative aspect-[4/5] rounded-[2.5rem] overflow-hidden bg-gray-100 border border-gray-100 shadow-sm hover:shadow-2xl transition-all duration-500">
                         {user.profilePhoto ? (
                            <img 
-                              src={user.profilePhoto.startsWith('http') ? user.profilePhoto : `${API_URL}/${user.profilePhoto}`} 
+                              src={resolvePhotoUrl(user.profilePhoto, API_URL)} 
                               className={`absolute inset-0 w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110 ${!profile.hasPaid ? 'blur-2xl grayscale' : ''}`}
                               alt="Liked"
                            />

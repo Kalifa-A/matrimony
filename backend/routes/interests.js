@@ -3,6 +3,7 @@ const router = express.Router();
 const Interest = require('../models/Interest');
 const User = require('../models/User');
 const { authenticateUser } = require('../utils/auth-middleware');
+const { maskProfilePhoto } = require('../utils/photo-privacy');
 
 // @route   POST api/interests/send
 // @desc    Send interest to a user
@@ -55,11 +56,22 @@ router.get('/received/:userId', authenticateUser, async (req, res) => {
     if (req.user.id !== req.params.userId) {
       return res.status(403).json({ message: 'Access denied.' });
     }
+    const requester = await User.findById(req.user.id).select('hasPaid');
+    const canSeeClearPhotos = Boolean(requester?.hasPaid);
+
     const interests = await Interest.find({ receiver: req.params.userId })
       .populate('sender', 'name age location job profilePhoto gender education')
       .sort({ createdAt: -1 });
     
-    res.json(interests);
+    const sanitized = interests.map((item) => {
+      const obj = item.toObject();
+      if (obj.sender) {
+        obj.sender = maskProfilePhoto(obj.sender, canSeeClearPhotos);
+      }
+      return obj;
+    });
+
+    res.json(sanitized);
   } catch (err) {
     console.error(err);
     res.status(500).send("Server Error");
@@ -113,10 +125,21 @@ router.get('/sent/:userId', authenticateUser, async (req, res) => {
     if (req.user.id !== req.params.userId) {
       return res.status(403).json({ message: 'Access denied.' });
     }
+    const requester = await User.findById(req.user.id).select('hasPaid');
+    const canSeeClearPhotos = Boolean(requester?.hasPaid);
+
     const interests = await Interest.find({ sender: req.params.userId })
       .populate('receiver', 'name age location job profilePhoto gender education');
     
-    res.json(interests);
+    const sanitized = interests.map((item) => {
+      const obj = item.toObject();
+      if (obj.receiver) {
+        obj.receiver = maskProfilePhoto(obj.receiver, canSeeClearPhotos);
+      }
+      return obj;
+    });
+
+    res.json(sanitized);
   } catch (err) {
     console.error(err);
     res.status(500).send("Server Error");

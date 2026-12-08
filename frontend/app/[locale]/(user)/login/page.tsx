@@ -4,6 +4,7 @@ import { Link, useRouter } from '@/navigation';
 import { useToast } from '@/app/components/ToastProvider';
 import { useTranslations } from 'next-intl';
 import { saveUserAuth } from '@/lib/userAuth';
+import { setUserSession } from '@/app/actions/userAuthActions';
 
 export default function Login() {
   const t = useTranslations('login');
@@ -35,6 +36,9 @@ export default function Login() {
       if (response.ok) {
         // Save user basic info and token fallback for cross-domain / cookie-restricted browsers
         saveUserAuth(data.user, data.token);
+        if (data.token) {
+          await setUserSession(data.token).catch(() => {});
+        }
 
         showToast("Welcome back!");
         router.push("/");

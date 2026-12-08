@@ -153,7 +153,7 @@ router.post('/register', upload.single('profilePhoto'), async (req, res) => {
       console.error('Failed to emit socket notification:', socketError);
     }
 
-    const token = jwt.sign({ id: user._id, email: user.email }, process.env.JWT_SECRET, { expiresIn: '7d' });
+    const token = jwt.sign({ id: user._id, email: user.email, tv: user.tokenVersion || 0 }, process.env.JWT_SECRET, { expiresIn: '7d' });
     setAuthCookie(res, 'user_token', token);
 
     res.status(201).json({
@@ -181,7 +181,7 @@ router.post('/login', async (req, res) => {
     const isMatch = await bcrypt.compare(password, user.password);
     if (!isMatch) return res.status(400).json({ message: 'Invalid credentials' });
 
-    const token = jwt.sign({ id: user._id, email: user.email }, process.env.JWT_SECRET, { expiresIn: '7d' });
+    const token = jwt.sign({ id: user._id, email: user.email, tv: user.tokenVersion || 0 }, process.env.JWT_SECRET, { expiresIn: '7d' });
     setAuthCookie(res, 'user_token', token);
 
     res.json({
@@ -233,8 +233,8 @@ router.get('/profiles', async (req, res) => {
       }
       try {
         const decoded = jwt.verify(userToken, process.env.JWT_SECRET);
-        requester = await User.findById(decoded.id).select('gender hasPaid');
-        if (!requester) {
+        requester = await User.findById(decoded.id).select('gender hasPaid tokenVersion');
+        if (!requester || (decoded.tv ?? 0) !== (requester.tokenVersion || 0)) {
           return res.status(401).json({ message: 'Invalid session. Please log in.' });
         }
       } catch (err) {
@@ -345,12 +345,10 @@ router.get('/profile/:id', async (req, res) => {
       if (userToken) {
         try {
           const decoded = jwt.verify(userToken, process.env.JWT_SECRET);
-          isAuthenticated = true;
-          if (decoded.id === targetId) {
-            canSeeContact = true;
-          } else {
-            const requester = await User.findById(decoded.id).select('hasPaid');
-            if (requester && requester.hasPaid) {
+          const requester = await User.findById(decoded.id).select('hasPaid tokenVersion');
+          if (requester && (decoded.tv ?? 0) === (requester.tokenVersion || 0)) {
+            isAuthenticated = true;
+            if (decoded.id === targetId || requester.hasPaid) {
               canSeeContact = true;
             }
           }
@@ -422,7 +420,18 @@ router.put('/update-photo/:id', authenticateUser, upload.single('profilePhoto'),
   }
 });
 
-router.post('/logout', (req, res) => {
+router.post('/logout', async (req, res) => {
+  try {
+    const userToken = req.cookies?.user_token || (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.split(' ')[1] : null);
+    if (userToken) {
+      const decoded = jwt.verify(userToken, process.env.JWT_SECRET);
+      if (decoded?.id) {
+        await User.findByIdAndUpdate(decoded.id, { $inc: { tokenVersion: 1 } });
+      }
+    }
+  } catch (err) {
+    // Ignore expired/invalid token on logout
+  }
   removeAuthCookie(res, 'user_token');
   res.json({ message: 'Logged out successfully' });
 });
@@ -548,6 +557,7 @@ router.post('/reset-password', async (req, res) => {
     user.resetOtp = undefined;
     user.resetOtpExpire = undefined;
     user.otpAttempts = 0; // Clear attempts on successful reset
+    user.tokenVersion = (user.tokenVersion || 0) + 1; // Revoke all existing sessions
     await user.save();
 
     res.json({ message: 'Password reset successful. You can now login with your new password.' });

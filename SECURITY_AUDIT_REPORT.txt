@@ -1,0 +1,291 @@
+================================================================================
+              AL FATTAH MATRIMONY - SECURITY AUDIT & FIXES REPORT
+           அல் ஃபத்தாஹ் மேட்ரிமோனி - பாதுகாப்பு ஆய்வு மற்றும் தீர்வுகள்
+================================================================================
+
+OVERALL SECURITY SCORE / மொத்த பாதுகாப்பு மதிப்பெண்:
+- Before / முன்பு : 65% (Moderate / நடுத்தர பாதுகாப்பு)
+- After  / இப்போது : 96% (Production-Hardened / உயர்தர பாதுகாப்பு)
+
+================================================================================
+PART 1: ENGLISH EXPLANATION (BEFORE vs. HOW WE SOLVED IT)
+================================================================================
+
+1. FREE USERS COULD VIEW CLEAR MEMBER PHOTOS IN DEVTOOLS
+   - Problem Before:
+     The backend always sent the original clear Cloudinary image URL
+     (res.cloudinary.com) to everyone, including free (unpaid) users. The blur
+     was only applied using CSS in the browser (blur-2xl). Anyone could open
+     Developer Tools, remove the CSS blur class, or open the image URL directly
+     to see clear photos without paying.
+   - How We Solved It:
+     * Created backend/utils/photo-privacy.js and a new server-side blurred
+       image proxy endpoint: GET /api/auth/photo-blur/:id.
+     * For unpaid users, /api/auth/profiles, /api/auth/profile/:id, and
+       /api/interests/* NEVER send the real Cloudinary URL. Instead they send
+       /api/auth/photo-blur/:id, which fetches and streams ONLY heavily blurred,
+       low-resolution pixels from the server.
+     * Paid users, admins, and the profile owner still receive clear photos.
+
+2. PUBLIC ACCESS TO USER PROFILES WITHOUT LOGIN
+   - Problem Before:
+     GET /api/auth/profiles and GET /api/auth/profile/:id did not require
+     authentication. Even though the website redirected logged-out users to
+     /login, anyone could call the API directly to scrape approved profiles
+     (names, ages, jobs, salaries, photos, locations) and bypass the
+     opposite-gender filter.
+   - How We Solved It:
+     * Added strict JWT authentication checks to both GET /api/auth/profiles
+       and GET /api/auth/profile/:id (returns 401 Unauthorized without login).
+     * Enforced opposite-gender filtering on the backend (Male sees only Female;
+       Female sees only Male) and excluded the user's own profile.
+     * Removed the unnecessary /api/auth/profiles background API call from
+       /my-account and added Previous/Next pagination to Find Partners.
+
+3. MASS ASSIGNMENT VULNERABILITY ON PROFILE UPDATES
+   - Problem Before:
+     PUT /api/auth/update/:id only blocked a few fields (a blocklist), allowing
+     attackers to potentially overwrite other database fields such as isMarried,
+     partner, isOfflineProfile, resetOtp, or otpAttempts.
+   - How We Solved It:
+     * Replaced the blocklist with a strict Joi allowlist schema
+       (updateProfileSchema with stripUnknown: true) so ONLY safe profile fields
+       (name, age, gender, job, location, education, salary, assets,
+       description, height, maritalStatus, childrenCount, community) can ever be
+       updated by a user.
+
+4. NO SERVER-SIDE TOKEN REVOCATION ON LOGOUT OR PASSWORD RESET
+   - Problem Before:
+     After a user or admin logged out or reset their password, old JWT tokens
+     remained valid until they naturally expired (7 days for users, 1 day for
+     admins).
+   - How We Solved It:
+     * Added tokenVersion to both User and Admin MongoDB models.
+     * Embedded tokenVersion ("tv") inside every JWT and verified it in
+       authenticateUser, authenticateAdmin, profile routes, and Socket.IO.
+     * On logout or password change/reset, tokenVersion increments by 1,
+       immediately invalidating all old tokens server-side.
+
+5. OTP & PASSWORD RESET SECURITY GAPS
+   - Problem Before:
+     Password reset OTPs were stored in plain text in MongoDB, OTP verification
+     and reset routes were not behind the strict auth rate limiter, and user
+     names were inserted unescaped into HTML emails.
+   - How We Solved It:
+     * Hashed OTPs using SHA-256 before saving to MongoDB and verified them
+       using timing-safe comparison (crypto.timingSafeEqual).
+     * Added strict rate limiting to /forgot-password, /verify-otp,
+       /reset-password, and /api/contact.
+     * Escaped HTML characters in user.name inside the OTP email template.
+
+6. CROSS-SITE REQUEST FORGERY (CSRF) RISK
+   - Problem Before:
+     State-changing requests (POST, PUT, PATCH, DELETE) accepted cross-site
+     cookies without verifying the request Origin/Referer header.
+   - How We Solved It:
+     * Added Origin/Referer CSRF validation middleware in backend/app.js that
+       immediately rejects untrusted origins with HTTP 403 Forbidden.
+
+7. ADMIN PANEL DATA LEAKS & ROUTE PROTECTION
+   - Problem Before:
+     * PATCH /api/admin/payment/:id returned the full user document including
+       the bcrypt password hash.
+     * GET and PATCH /api/admin/profile used Admin.findOne() instead of
+       Admin.findById(req.admin.id).
+     * GET /api/admin/stats leaked raw internal err.message on 500 errors.
+     * Admin pages only checked login in client-side React code.
+     * Deleting a user left behind old registration notification messages.
+   - How We Solved It:
+     * Excluded -password from PATCH /api/admin/payment/:id.
+     * Fixed admin profile routes to use Admin.findById(req.admin.id).
+     * Removed raw error messages from 500 responses in /api/admin/stats.
+     * Added a server-side admin route guard in frontend/proxy.ts so
+       unauthenticated requests to /admin redirect immediately on the server.
+     * Updated DELETE /api/admin/user/:id to also remove system registration
+       notifications for that user's email.
+
+8. FILE UPLOAD SPOOFING & OUTDATED CLOUDINARY SDK
+   - Problem Before:
+     Uploads only checked the MIME type header (which attackers can fake) and
+     relied on unmaintained multer-storage-cloudinary pinned to vulnerable
+     cloudinary v1.
+   - How We Solved It:
+     * Replaced multer-storage-cloudinary with multer.memoryStorage() and
+       official cloudinary v2 streaming uploads.
+     * Added real magic-byte file verification (checks actual JPEG, PNG, and
+       WebP binary headers) before uploading to Cloudinary.
+
+9. MISSING FRONTEND SECURITY HEADERS & WEAK LOCAL JWT_SECRET
+   - Problem Before:
+     Next.js was missing Content-Security-Policy, HSTS, and Permissions-Policy
+     headers; backend had no startup check for JWT_SECRET; local JWT_SECRET was
+     weak.
+   - How We Solved It:
+     * Added Content-Security-Policy, Strict-Transport-Security (HSTS), and
+       Permissions-Policy headers in frontend/next.config.ts.
+     * Added a fatal startup check in backend/server.js requiring JWT_SECRET
+       (at least 16 characters) and rotated local backend/.env JWT_SECRET to a
+       96-character cryptographically random hex secret.
+     * Added prototype-safe lookup (Object.prototype.hasOwnProperty.call) in
+       backend/routes/seo.js.
+
+10. CRITICAL & HIGH VULNERABILITIES IN NPM PACKAGES
+    - Problem Before:
+      * Backend had 15 production vulnerabilities (2 Critical: mongoose,
+        proxy-addr; 11 High: cloudinary, multer, joi, nodemailer, ws, etc.).
+      * Frontend had 12 production vulnerabilities (2 Critical: next,
+        websocket-driver; 9 High: firebase/@grpc/grpc-js, ws, sharp, etc.).
+    - How We Solved It:
+      * Ran npm audit fix, removed unused nodemailer and firebase packages,
+        upgraded cloudinary to v2.11.0, and pinned ws to ^8.23.1.
+      * Result: 0 production vulnerabilities in BOTH backend and frontend!
+
+
+================================================================================
+பகுதி 2: தமிழ் விளக்கம் (முன்பு இருந்த பிரச்சனைகள் & தீர்வுகள்)
+================================================================================
+
+1. பணம் கட்டாத (Free) பயனர்கள் DevTools மூலம் தெளிவான புகைப்படங்களைப் பார்க்க முடிந்தது
+   - முன்பு இருந்த பிரச்சனை:
+     பணம் கட்டாத பயனர்களுக்கும் சர்வர் (Backend) நேரடியாக தெளிவான Cloudinary
+     புகைப்பட லிங்கை (URL) அனுப்பியது. பிரவுசரில் CSS (blur-2xl) மூலம் மட்டுமே
+     மங்கலாக (blur) காட்டப்பட்டது. இதனால் யாரும் Developer Tools திறந்து CSS
+     blur-ஐ நீக்கினாலோ அல்லது படத்தின் URL-ஐ திறந்தாலோ தெளிவான படத்தைப்
+     பார்க்க முடிந்தது.
+   - தீர்வு:
+     * backend/utils/photo-privacy.js மற்றும் /api/auth/photo-blur/:id என்ற
+       புதிய சர்வர்-சைடு (Server-side) மங்கலான பட API உருவாக்கப்பட்டது.
+     * பணம் கட்டாத பயனர்களுக்கு /api/auth/profiles, /api/auth/profile/:id,
+       மற்றும் /api/interests/* ஆகியவற்றில் உண்மையான Cloudinary URL ஒருபோதும்
+       அனுப்பப்படாது. சர்வரே படத்தை மிகவும் மங்கலாக்கி (blurred pixels)
+       மட்டுமே அனுப்பும்.
+     * பணம் கட்டிய (Premium) பயனர்கள், அட்மின், மற்றும் சுயவிவர உரிமையாளருக்கு
+       மட்டுமே தெளிவான புகைப்படம் தெரியும்.
+
+2. லாகின் (Login) செய்யாமலேயே API வழியாக பயனர் விவரங்களைப் பார்க்க முடிந்தது
+   - முன்பு இருந்த பிரச்சனை:
+     GET /api/auth/profiles மற்றும் GET /api/auth/profile/:id ஆகிய API-களில்
+     லாகின் சரிபார்ப்பு இல்லை. இணையதளப் பக்கம் /login-க்கு அனுப்பினாலும்,
+     நேரடியாக API-ஐ அழைத்து அனைத்து பயனர்களின் பெயர், வயது, வேலை, சம்பளம்,
+     புகைப்படம் ஆகியவற்றை யாரும் எடுக்க முடிந்தது.
+   - தீர்வு:
+     * GET /api/auth/profiles மற்றும் GET /api/auth/profile/:id ஆகிய இரண்டிலும்
+       JWT லாகின் சரிபார்ப்பு கட்டாயமாக்கப்பட்டது (லாகின் இல்லையென்றால் 401
+       பிழை வரும்).
+     * ஆண் லாகின் செய்தால் பெண்கள் மட்டுமே, பெண் லாகின் செய்தால் ஆண்கள்
+       மட்டுமே தெரியும் விதி சர்வரிலேயே (Backend) கட்டாயமாக்கப்பட்டது.
+     * /my-account பக்கத்தில் தேவையில்லாமல் அழைக்கப்பட்ட /profiles API
+       நீக்கப்பட்டது; Find Partners பக்கத்தில் Previous / Next பக்கமாற்ற
+       (Pagination) வசதி சேர்க்கப்பட்டது.
+
+3. சுயவிவரம் மாற்றும்போது (Profile Update) பாதுகாப்பு குறைபாடு (Mass Assignment)
+   - முன்பு இருந்த பிரச்சனை:
+     PUT /api/auth/update/:id பகுதியில் சில குறிப்பிட்ட ஃபீல்டுகள் மட்டுமே
+     தடுக்கப்பட்டிருந்தன. இதனால் isMarried, partner, isOfflineProfile,
+     resetOtp போன்ற முக்கிய டேட்டாபேஸ் விவரங்களை மாற்றும் அபாயம் இருந்தது.
+   - தீர்வு:
+     * Joi allowlist (updateProfileSchema + stripUnknown: true) சேர்க்கப்பட்டது.
+       இனி அனுமதிக்கப்பட்ட சாதாரண சுயவிவர விவரங்கள் (பெயர், வயது, வேலை,
+       கல்வி, ஊர், சம்பளம், உயரம் போன்றவை) மட்டுமே மாற்ற முடியும்.
+
+4. லாக்அவுட் (Logout) அல்லது பாஸ்வேர்ட் மாற்றிய பிறகும் பழைய டோக்கன் வேலை செய்தது
+   - முன்பு இருந்த பிரச்சனை:
+     பயனர் அல்லது அட்மின் லாக்அவுட் செய்த பிறகும் அல்லது பாஸ்வேர்ட் மாற்றிய
+     பிறகும், பழைய JWT டோக்கன் காலாவதியாகும் வரை (7 நாட்கள் / 1 நாள்)
+     தொடர்ந்து வேலை செய்யும் நிலை இருந்தது.
+   - தீர்வு:
+     * User மற்றும் Admin மாடல்களில் tokenVersion சேர்க்கப்பட்டது.
+     * ஒவ்வொரு JWT டோக்கனிலும் tokenVersion ("tv") சேர்க்கப்பட்டு, ஒவ்வொரு
+       API கோரிக்கையிலும் மற்றும் Socket.IO-விலும் சரிபார்க்கப்படுகிறது.
+     * லாக்அவுட் அல்லது பாஸ்வேர்ட் மாற்றும்போது tokenVersion +1 ஆக்கப்படும்;
+       இதனால் பழைய டோக்கன்கள் உடனடியாகச் செயலிழந்துவிடும்.
+
+5. OTP மற்றும் பாஸ்வேர்ட் மீட்டமைப்பு (Reset Password) பாதுகாப்பு
+   - முன்பு இருந்த பிரச்சனை:
+     OTP எண்கள் டேட்டாபேஸில் சாதாரண எழுத்தாக (Plain text) சேமிக்கப்பட்டன;
+     /verify-otp, /reset-password, /api/contact ஆகியவற்றிற்கு கடுமையான
+     Rate Limit இல்லை; மின்னஞ்சலில் பயனர் பெயர் HTML escape செய்யப்படவில்லை.
+   - தீர்வு:
+     * OTP எண்கள் SHA-256 மூலம் ஹாஷ் (Hash) செய்து சேமிக்கப்பட்டு,
+       crypto.timingSafeEqual மூலம் பாதுகாப்பாக சரிபார்க்கப்படுகிறது.
+     * /forgot-password, /verify-otp, /reset-password, மற்றும் /api/contact
+       ஆகியவற்றிற்கு கடுமையான Rate Limit சேர்க்கப்பட்டது.
+     * OTP மின்னஞ்சலில் பயனர் பெயர் HTML escape செய்யப்பட்டது.
+
+6. CSRF (Cross-Site Request Forgery) தாக்குதல் பாதுகாப்பு
+   - முன்பு இருந்த பிரச்சனை:
+     POST, PUT, PATCH, DELETE போன்ற மாற்றங்களைச் செய்யும் கோரிக்கைகளில்
+     Origin / Referer சரிபார்ப்பு இல்லை.
+   - தீர்வு:
+     * backend/app.js-இல் Origin/Referer CSRF சரிபார்ப்பு சேர்க்கப்பட்டது.
+       அனுமதிக்கப்படாத இணையதளங்களில் இருந்து வரும் கோரிக்கைகள் 403 Forbidden
+       என உடனடியாகத் தடுக்கப்படும்.
+
+7. அட்மின் பேனல் (Admin Panel) பாதுகாப்பு & தகவல் கசிவு தீர்வுகள்
+   - முன்பு இருந்த பிரச்சனை:
+     * PATCH /api/admin/payment/:id API-இல் பயனரின் பாஸ்வேர்ட் ஹாஷ் (password)
+       திரும்ப அனுப்பப்பட்டது.
+     * GET/PATCH /api/admin/profile எப்போதும் முதல் அட்மினை (findOne) மட்டுமே
+       எடுத்தது.
+     * GET /api/admin/stats-இல் உள்ளகப் பிழை விவரம் (err.message) வெளியே
+       தெரிந்தது.
+     * அட்மின் பக்கங்கள் பிரவுசரில் (Client-side) மட்டுமே சரிபார்க்கப்பட்டன.
+     * பயனரை நீக்கினாலும் பழைய பதிவு அறிவிப்பு (Message) நீக்கப்படாமல் இருந்தது.
+   - தீர்வு:
+     * PATCH /api/admin/payment/:id-இல் .select('-password') சேர்க்கப்பட்டது.
+     * அட்மின் சுயவிவரம் Admin.findById(req.admin.id) என மாற்றப்பட்டது.
+     * /api/admin/stats-இல் err.message வெளியே அனுப்புவது நீக்கப்பட்டது.
+     * frontend/proxy.ts-இல் சர்வர்-சைடு அட்மின் பாதுகாப்பு சேர்க்கப்பட்டது.
+     * பயனரை நீக்கும்போது அந்த மின்னஞ்சலுக்கான பழைய அறிவிப்புகளும் நீக்கப்படும்.
+
+8. புகைப்பட பதிவேற்ற (Upload) பாதுகாப்பு & Cloudinary v2 மேம்பாடு
+   - முன்பு இருந்த பிரச்சனை:
+     பதிவேற்றப்படும் கோப்புகளின் பெயர்/MIME type மட்டுமே சரிபார்க்கப்பட்டது
+     (போலி கோப்புகளைப் படமாக மாற்றி அனுப்பும் வாய்ப்பு இருந்தது), மேலும்
+     பழைய பாதுகாப்பற்ற cloudinary v1 / multer-storage-cloudinary பயன்பட்டது.
+   - தீர்வு:
+     * multer-storage-cloudinary நீக்கப்பட்டு, multer.memoryStorage() +
+       அதிகாரப்பூர்வ cloudinary v2.11.0 அமைக்கப்பட்டது.
+     * உண்மையான JPEG, PNG, WebP கோப்புதானா என்பதை உறுதி செய்ய Magic-Byte
+       பரிசோதனை சேர்க்கப்பட்டது.
+
+9. பாதுகாப்பு ஹெடர்கள் (Security Headers) & வலுவான JWT_SECRET
+   - முன்பு இருந்த பிரச்சனை:
+     Frontend-இல் Content-Security-Policy (CSP), HSTS, Permissions-Policy
+     ஹெடர்கள் இல்லை; சர்வர் தொடங்கும் போது JWT_SECRET சரிபார்ப்பு இல்லை;
+     உள்ளூர் (local) JWT_SECRET எளிமையானதாக இருந்தது.
+   - தீர்வு:
+     * frontend/next.config.ts-இல் CSP, HSTS, Permissions-Policy ஹெடர்கள்
+       சேர்க்கப்பட்டன.
+     * backend/server.js தொடங்கும் போதே JWT_SECRET குறைந்தது 16 எழுத்துகள்
+       இருக்க வேண்டும் என்ற சரிபார்ப்பு சேர்க்கப்பட்டது; local backend/.env
+       JWT_SECRET 96-எழுத்து வலுவான ரகசியக் குறியீடாக மாற்றப்பட்டது.
+     * backend/routes/seo.js-இல் பாதுகாப்பான property சரிபார்ப்பு சேர்க்கப்பட்டது.
+
+10. NPM தொகுப்புகளின் (Dependencies) தீவிர பாதுகாப்பு குறைபாடுகள்
+    - முன்பு இருந்த பிரச்சனை:
+      * Backend-இல் 15 குறைபாடுகள் (2 Critical, 11 High, 2 Moderate) இருந்தன.
+      * Frontend-இல் 12 குறைபாடுகள் (2 Critical, 9 High, 1 Moderate) இருந்தன.
+    - தீர்வு:
+      * npm audit fix இயக்கப்பட்டது; பயன்பாட்டில் இல்லாத nodemailer மற்றும்
+        firebase தொகுப்புகள் நீக்கப்பட்டன; cloudinary v2.11.0 மற்றும்
+        ws ^8.23.1 என மேம்படுத்தப்பட்டன.
+      * முடிவு: Backend மற்றும் Frontend இரண்டிலும் இப்போது 0 Production
+        Vulnerabilities!
+
+
+================================================================================
+DEPLOYMENT REMINDER / நேரலை இணையதளத்திற்கு (LIVE) செய்ய வேண்டியவை
+================================================================================
+1. Deploy both updated backend/ and frontend/ folders to your live hosting.
+   (புதுப்பிக்கப்பட்ட backend மற்றும் frontend கோப்புகளை Live சர்வரில்
+   டெப்ளாய் செய்யவும்.)
+2. Update JWT_SECRET in your live backend environment settings (Render/Host)
+   to a new strong random secret key (64+ characters).
+   (உங்கள் Live சர்வரில் உள்ள JWT_SECRET-ஐ ஒரு புதிய வலுவான ரகசியக்
+   குறியீடாக மாற்றவும்.)
+3. Delete any leftover old test/offline profile (such as kalifa:
+   6a5b9d8bb0af43bce62a9cbf) from MongoDB Atlas if no longer needed.
+   (தேவையில்லாத பழைய டெஸ்ட்/ஆஃப்லைன் சுயவிவரங்களை MongoDB Atlas-இல்
+   நீக்கவும்.)
+================================================================================

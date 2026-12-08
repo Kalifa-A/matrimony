@@ -39,8 +39,8 @@ router.post('/generate-setup-token', (req, res) => {
   const token = generateSetupToken();
   res.json({ setupToken: token, expiresIn: '30 minutes' });
 });
-// Accepts JWT ONLY from Bearer header for cross-domain stability
-function authenticateAdmin(req, res, next) {
+// Accepts JWT from cookie or Bearer header and enforces tokenVersion revocation
+async function authenticateAdmin(req, res, next) {
   // 1. Try to get token from cookies first
   let token = req.cookies?.admin_token;
 
@@ -54,9 +54,12 @@ function authenticateAdmin(req, res, next) {
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    // Note: The role check should match your JWT payload (superadmin or admin)
     if (decoded.role !== 'superadmin' && decoded.role !== 'admin') {
       return res.status(403).json({ message: 'Insufficient permissions.' });
+    }
+    const admin = await Admin.findById(decoded.id).select('tokenVersion');
+    if (!admin || (decoded.tv ?? 0) !== (admin.tokenVersion || 0)) {
+      return res.status(401).json({ message: 'Admin session revoked. Please log in again.' });
     }
     req.admin = decoded;
     next();
@@ -124,7 +127,7 @@ router.post('/login', async (req, res) => {
     }
 
     const token = jwt.sign(
-      { id: admin._id, role: admin.role || 'admin', username: admin.username },
+      { id: admin._id, role: admin.role || 'admin', username: admin.username, tv: admin.tokenVersion || 0 },
       process.env.JWT_SECRET,
       { expiresIn: '1d' }
     );
@@ -376,6 +379,7 @@ router.patch('/profile', authenticateAdmin, async (req, res) => {
       }
       const salt = await bcrypt.genSalt(12);
       admin.password = await bcrypt.hash(password, salt);
+      admin.tokenVersion = (admin.tokenVersion || 0) + 1; // Revoke existing admin tokens on password change
     }
 
     await admin.save();
@@ -452,7 +456,18 @@ router.delete('/unmarry', authenticateAdmin, async (req, res) => {
 
 
 // ── POST /api/admin/logout ────────────────────────────────────────────────
-router.post('/logout', (req, res) => {
+router.post('/logout', async (req, res) => {
+  try {
+    const token = req.cookies?.admin_token || (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.split(' ')[1] : null);
+    if (token) {
+      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      if (decoded?.id) {
+        await Admin.findByIdAndUpdate(decoded.id, { $inc: { tokenVersion: 1 } });
+      }
+    }
+  } catch (err) {
+    // Ignore expired/invalid token on logout
+  }
   removeAuthCookie(res, 'admin_token');
   res.json({ message: 'Admin logged out successfully.' });
 });

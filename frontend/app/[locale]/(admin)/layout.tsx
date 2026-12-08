@@ -25,6 +25,17 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   }, [pathname, router]);
 
   const handleSignOut = async () => {
+    try {
+      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
+      const token = await getAdminToken();
+      await fetch(`${apiUrl}/api/admin/logout`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+    } catch {
+      // Proceed with local sign-out even if network call fails
+    }
     await clearAdminSession();
     setIsAuthenticated(false);
     router.push('/admin/login');

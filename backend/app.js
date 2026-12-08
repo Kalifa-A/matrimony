@@ -72,6 +72,22 @@ app.use((req, res, next) => {
     return res.sendStatus(204);
   }
 
+  // CSRF defense-in-depth: validate Origin/Referer on state-changing requests
+  const isStateChanging = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
+  if (isStateChanging) {
+    if (origin) {
+      if (!allowedOrigins.includes(origin)) {
+        return res.status(403).json({ message: 'Forbidden: untrusted origin' });
+      }
+    } else if (req.cookies?.user_token || req.cookies?.admin_token) {
+      const referer = req.headers.referer;
+      const refererAllowed = typeof referer === 'string' && allowedOrigins.some((o) => referer.startsWith(`${o}/`) || referer === o);
+      if (!refererAllowed) {
+        return res.status(403).json({ message: 'Forbidden: missing or untrusted referer' });
+      }
+    }
+  }
+
   next();
 });
 

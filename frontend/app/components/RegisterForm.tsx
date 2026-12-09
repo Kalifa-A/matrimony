@@ -22,6 +22,15 @@ export default function RegisterForm() {
   const [fetchingPincode, setFetchingPincode] = useState(false);
   const [showPincodeSuggestions, setShowPincodeSuggestions] = useState(false);
 
+  // Email OTP Verification States
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [emailVerified, setEmailVerified] = useState(false);
+  const [emailVerificationToken, setEmailVerificationToken] = useState('');
+  const [sendingOtp, setSendingOtp] = useState(false);
+  const [verifyingOtp, setVerifyingOtp] = useState(false);
+  const [otpCooldown, setOtpCooldown] = useState(0);
+
   // Form data (shared across steps)
   const [formData, setFormData] = useState({
     name: '',
@@ -74,10 +83,26 @@ export default function RegisterForm() {
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
+  // OTP resend cooldown timer
+  useEffect(() => {
+    if (otpCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setOtpCooldown(prev => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [otpCooldown]);
+
   // Helpers
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
     setFormData({ ...formData, [name]: value });
+
+    if (name === 'email') {
+      setEmailVerified(false);
+      setEmailVerificationToken('');
+      setOtpSent(false);
+      setOtpCode('');
+    }
 
     if (name === 'location') {
       // If user typed a 6-digit code, fetch suggestions from Postal Pincode API
@@ -172,8 +197,83 @@ export default function RegisterForm() {
 
   const prevStep = () => setStep(step - 1);
 
+  const handleSendOtp = async () => {
+    const trimmedEmail = formData.email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      showToast('Please enter a valid email address first.', 'error');
+      return;
+    }
+
+    setSendingOtp(true);
+    const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
+    try {
+      const response = await fetch(`${API_URL}/api/auth/send-register-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ email: trimmedEmail, name: formData.name }),
+      });
+      const result = await response.json();
+      if (response.ok) {
+        setOtpSent(true);
+        setOtpCooldown(60);
+        setEmailVerified(false);
+        setEmailVerificationToken('');
+        showToast(result.message || 'Verification OTP sent to your email.');
+      } else {
+        showToast(result.message || 'Failed to send OTP', 'error');
+      }
+    } catch (err) {
+      console.error('Send OTP error:', err);
+      showToast('Failed to send OTP. Please check your connection.', 'error');
+    } finally {
+      setSendingOtp(false);
+    }
+  };
+
+  const handleVerifyOtp = async () => {
+    const cleanOtp = otpCode.trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      showToast('Please enter the 6-digit OTP sent to your email.', 'error');
+      return;
+    }
+
+    setVerifyingOtp(true);
+    const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
+    try {
+      const response = await fetch(`${API_URL}/api/auth/verify-register-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ email: formData.email.trim(), otp: cleanOtp }),
+      });
+      const result = await response.json();
+      if (response.ok && result.verificationToken) {
+        setEmailVerified(true);
+        setEmailVerificationToken(result.verificationToken);
+        showToast('Email verified successfully!');
+      } else {
+        showToast(result.message || 'Invalid OTP code', 'error');
+      }
+    } catch (err) {
+      console.error('Verify OTP error:', err);
+      showToast('OTP verification failed. Please try again.', 'error');
+    } finally {
+      setVerifyingOtp(false);
+    }
+  };
+
   const handleRegister = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (!emailVerified || !emailVerificationToken) {
+      showToast('Please verify your email with the OTP before registering.', 'error');
+      return;
+    }
+    if (formData.password !== formData.confirmPassword) {
+      showToast('Passwords do not match.', 'error');
+      return;
+    }
+
     setLoading(true);
     const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
     try {
@@ -187,6 +287,7 @@ export default function RegisterForm() {
           dataToSend.append(key, value as string);
         }
       });
+      dataToSend.append('emailVerificationToken', emailVerificationToken);
       if (selectedFile) dataToSend.append('profilePhoto', selectedFile);
 
       const response = await fetch(`${API_URL}/api/auth/register`, {
@@ -526,9 +627,94 @@ export default function RegisterForm() {
 
             <div className="pt-6 border-t border-gray-100 space-y-5">
               <h3 className={`text-base font-bold uppercase tracking-wider text-gray-800 border-l-4 ${accentLine} pl-3`}>Account Security</h3>
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-gray-500 uppercase tracking-wide">Email Address</label>
-                <input name="email" type="email" value={formData.email} onChange={handleChange} required className={inputClass} placeholder={t('email')} />
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-gray-500 uppercase tracking-wide flex items-center justify-between">
+                  <span>Email Address</span>
+                  {emailVerified && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-600 bg-emerald-50 px-2.5 py-0.5 rounded-full">
+                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M5 13l4 4L19 7" /></svg>
+                      Verified
+                    </span>
+                  )}
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <input
+                    name="email"
+                    type="email"
+                    value={formData.email}
+                    onChange={handleChange}
+                    readOnly={emailVerified}
+                    required
+                    className={`${inputClass} flex-1 ${emailVerified ? 'bg-emerald-50/40 border-emerald-200 text-gray-700' : ''}`}
+                    placeholder={t('email')}
+                  />
+                  {!emailVerified ? (
+                    <button
+                      type="button"
+                      onClick={handleSendOtp}
+                      disabled={sendingOtp || otpCooldown > 0 || !formData.email.trim()}
+                      className={`px-5 py-3 rounded-xl font-bold text-xs uppercase tracking-wider whitespace-nowrap transition-all ${
+                        sendingOtp || otpCooldown > 0 || !formData.email.trim()
+                          ? 'bg-gray-200 text-gray-500 cursor-not-allowed'
+                          : plan === 'premium'
+                          ? 'bg-[#B38728] text-white hover:bg-[#AA7C11]'
+                          : 'bg-[#9AD872] text-white hover:bg-[#8bc664]'
+                      }`}
+                    >
+                      {sendingOtp ? 'Sending...' : otpCooldown > 0 ? `Resend (${otpCooldown}s)` : otpSent ? 'Resend OTP' : 'Send OTP'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmailVerified(false);
+                        setEmailVerificationToken('');
+                        setOtpSent(false);
+                        setOtpCode('');
+                      }}
+                      className="px-4 py-3 rounded-xl font-bold text-xs uppercase tracking-wider border border-gray-200 text-gray-600 hover:bg-gray-50 whitespace-nowrap"
+                    >
+                      Change
+                    </button>
+                  )}
+                </div>
+
+                {otpSent && !emailVerified && (
+                  <div className="p-4 rounded-2xl bg-gray-50 border border-gray-200/80 space-y-2.5 animate-fadeIn">
+                    <p className="text-xs font-semibold text-gray-600">
+                      Enter the 6-digit OTP sent to <span className="font-bold text-gray-900">{formData.email}</span>
+                    </p>
+                    <div className="flex flex-col sm:flex-row gap-2.5">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={otpCode}
+                        onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="Enter 6-digit OTP"
+                        className={`${inputClass} flex-1 tracking-[0.35em] text-center font-bold bg-white`}
+                      />
+                      <button
+                        type="button"
+                        onClick={handleVerifyOtp}
+                        disabled={verifyingOtp || otpCode.length !== 6}
+                        className={`px-6 py-3 rounded-xl font-bold text-xs uppercase tracking-wider whitespace-nowrap transition-all ${
+                          verifyingOtp || otpCode.length !== 6
+                            ? 'bg-gray-200 text-gray-500 cursor-not-allowed'
+                            : 'bg-gray-900 text-white hover:bg-black'
+                        }`}
+                      >
+                        {verifyingOtp ? 'Verifying...' : 'Verify OTP'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {!emailVerified && (
+                  <p className="text-[11px] text-amber-600 font-medium">
+                    Email OTP verification is required before your profile can be created.
+                  </p>
+                )}
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
@@ -606,9 +792,9 @@ export default function RegisterForm() {
             ) : (
               <button
                 type="submit"
-                disabled={loading}
+                disabled={loading || !emailVerified}
                 className={`w-full py-3.5 sm:py-4 rounded-xl text-white font-bold text-base shadow-lg transition-all duration-200 transform active:scale-[0.99] flex items-center justify-center ${
-                  loading
+                  loading || !emailVerified
                     ? 'bg-gray-300 cursor-not-allowed shadow-none'
                     : plan === 'premium'
                     ? 'bg-gradient-to-r from-[#AA7C11] via-[#D4AF37] to-[#B38728] hover:shadow-xl hover:shadow-[#BF953F]/20'

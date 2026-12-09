@@ -117,6 +117,8 @@ const contactLimiter = rateLimit({
 app.use(limiter);
 app.use('/api/auth/login', authLimiter);
 app.use('/api/auth/register', authLimiter);
+app.use('/api/auth/send-register-otp', authLimiter);
+app.use('/api/auth/verify-register-otp', authLimiter);
 app.use('/api/auth/forgot-password', authLimiter);
 app.use('/api/auth/verify-otp', authLimiter);
 app.use('/api/auth/reset-password', authLimiter);

@@ -20,6 +20,7 @@ const UserSchema = new mongoose.Schema({
   community: { type: String, default: "Tamil Muslim" },
   // --- Admin-controlled fields ---
   isAdminApproved: { type: Boolean, default: false },
+  isEmailVerified: { type: Boolean, default: false },
   hasPaid: { type: Boolean, default: false },
   isMarried: { type: Boolean, default: false },
   isOfflineProfile: { type: Boolean, default: false },

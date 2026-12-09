@@ -3,6 +3,7 @@ const router = express.Router();
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const User = require('../models/User');
+const EmailOtp = require('../models/EmailOtp');
 const Message = require('../models/Message');
 const upload = require('../config/cloudinary');
 const jwt = require('jsonwebtoken');
@@ -28,7 +29,19 @@ const registerSchema = Joi.object({
   phone: Joi.string().pattern(/^[0-9+\-\s()]+$/).max(20).optional(),
   height: Joi.string().max(50).optional().allow(''),
   childrenCount: Joi.number().integer().min(0).max(20).optional().allow(''),
-  community: Joi.string().max(100).optional().allow('')
+  community: Joi.string().max(100).optional().allow(''),
+  emailVerificationToken: Joi.string().min(16).max(256).optional(),
+  otp: Joi.string().pattern(/^\d{6}$/).optional()
+});
+
+const sendRegisterOtpSchema = Joi.object({
+  email: Joi.string().email().required(),
+  name: Joi.string().max(100).optional().allow('')
+});
+
+const verifyRegisterOtpSchema = Joi.object({
+  email: Joi.string().email().required(),
+  otp: Joi.string().pattern(/^\d{6}$/).required()
 });
 
 const loginSchema = Joi.object({
@@ -82,13 +95,149 @@ function verifyHashedOtp(storedHash, inputOtp) {
 }
 
 
+router.post('/send-register-otp', async (req, res) => {
+  try {
+    const { error } = sendRegisterOtpSchema.validate(req.body);
+    if (error) return res.status(400).json({ message: 'Please enter a valid email address.' });
+
+    const email = req.body.email.toLowerCase().trim();
+    const displayName = (req.body.name || 'Member').trim();
+
+    const existingUser = await User.findOne({ email });
+    if (existingUser) {
+      return res.status(400).json({ message: 'An account with this email already exists. Please login.' });
+    }
+
+    const existingOtp = await EmailOtp.findOne({ email });
+    if (existingOtp && existingOtp.requestedAt && (Date.now() - existingOtp.requestedAt.getTime()) < 60000) {
+      const remainingSeconds = Math.ceil((60000 - (Date.now() - existingOtp.requestedAt.getTime())) / 1000);
+      return res.status(429).json({ message: `Please wait ${remainingSeconds} seconds before requesting a new OTP.` });
+    }
+
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const now = new Date();
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+
+    await EmailOtp.findOneAndUpdate(
+      { email },
+      {
+        $set: {
+          email,
+          otpHash: hashOtp(otp),
+          expiresAt,
+          requestedAt: now,
+          attempts: 0,
+          verified: false,
+        },
+        $unset: {
+          verifiedAt: 1,
+          verificationTokenHash: 1,
+        }
+      },
+      { upsert: true, new: true }
+    );
+
+    const htmlContent = `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 10px;">
+        <h2 style="color: #7CB356; text-align: center;">Al Fattah Matrimony</h2>
+        <p>Assalamu Alaikum <strong>${escapeHtml(displayName)}</strong>,</p>
+        <p>Thank you for registering with Al Fattah Matrimony. Please use the 6-digit OTP below to verify your email address:</p>
+        <div style="text-align: center; margin: 30px 0;">
+          <span style="font-size: 32px; font-weight: bold; letter-spacing: 5px; color: #333; background: #f4f4f4; padding: 10px 20px; border-radius: 5px; border: 1px dashed #7CB356;">${otp}</span>
+        </div>
+        <p style="color: #555;">This OTP is valid for <strong>10 minutes</strong>. Do not share this code with anyone.</p>
+        <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;">
+        <p style="font-size: 12px; color: #888; text-align: center;">If you did not try to create an account, you can safely ignore this email.</p>
+      </div>
+    `;
+
+    await sendEmail({
+      email,
+      subject: 'Email Verification OTP - Al Fattah Matrimony',
+      html: htmlContent
+    });
+
+    res.json({ message: 'Verification OTP sent to your email.' });
+  } catch (err) {
+    console.error('Send Register OTP error:', err);
+    res.status(500).json({ message: 'Failed to send verification OTP. Please try again later.' });
+  }
+});
+
+router.post('/verify-register-otp', async (req, res) => {
+  try {
+    const { error } = verifyRegisterOtpSchema.validate(req.body);
+    if (error) return res.status(400).json({ message: 'Please enter a valid email and 6-digit OTP.' });
+
+    const email = req.body.email.toLowerCase().trim();
+    const otp = req.body.otp.trim();
+
+    const otpRecord = await EmailOtp.findOne({ email });
+    if (!otpRecord) {
+      return res.status(400).json({ message: 'OTP not found or expired. Please request a new OTP.' });
+    }
+
+    if (otpRecord.expiresAt < new Date()) {
+      await EmailOtp.deleteOne({ _id: otpRecord._id });
+      return res.status(400).json({ message: 'OTP has expired. Please request a new OTP.' });
+    }
+
+    if (otpRecord.attempts >= 5) {
+      await EmailOtp.deleteOne({ _id: otpRecord._id });
+      return res.status(400).json({ message: 'Too many failed attempts. Please request a new OTP.' });
+    }
+
+    if (!verifyHashedOtp(otpRecord.otpHash, otp)) {
+      otpRecord.attempts += 1;
+      await otpRecord.save();
+      return res.status(400).json({ message: 'Invalid OTP code.' });
+    }
+
+    const verificationToken = crypto.randomBytes(32).toString('hex');
+    otpRecord.verified = true;
+    otpRecord.verifiedAt = new Date();
+    otpRecord.verificationTokenHash = hashOtp(verificationToken);
+    otpRecord.expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes to complete form submit
+    await otpRecord.save();
+
+    res.json({
+      message: 'Email verified successfully!',
+      verificationToken
+    });
+  } catch (err) {
+    console.error('Verify Register OTP error:', err);
+    res.status(500).json({ message: 'OTP verification failed. Please try again.' });
+  }
+});
+
 router.post('/register', upload.single('profilePhoto'), async (req, res) => {
   try {
     const { error } = registerSchema.validate(req.body);
     if (error) return res.status(400).json({ message: error.details[0].message });
 
-    let { name, email, password, age, maritalStatus, gender, job, location, education, salary, assets, description, phone, height, childrenCount, community } = req.body;
+    let { name, email, password, age, maritalStatus, gender, job, location, education, salary, assets, description, phone, height, childrenCount, community, emailVerificationToken, otp } = req.body;
     email = email.toLowerCase().trim();
+
+    // Enforce mandatory email OTP verification BEFORE allowing registration into MongoDB
+    const otpRecord = await EmailOtp.findOne({ email });
+    if (!otpRecord || otpRecord.expiresAt < new Date()) {
+      return res.status(400).json({ message: 'Email OTP verification is required before registering. Please request and verify an OTP.' });
+    }
+
+    let isOtpAuthorized = false;
+    if (emailVerificationToken && otpRecord.verified && otpRecord.verificationTokenHash) {
+      isOtpAuthorized = verifyHashedOtp(otpRecord.verificationTokenHash, emailVerificationToken.trim());
+    } else if (otp && otpRecord.attempts < 5) {
+      isOtpAuthorized = verifyHashedOtp(otpRecord.otpHash, otp.trim());
+      if (!isOtpAuthorized) {
+        otpRecord.attempts += 1;
+        await otpRecord.save();
+      }
+    }
+
+    if (!isOtpAuthorized) {
+      return res.status(400).json({ message: 'Invalid or unverified email OTP. Please verify your email with the OTP sent to you.' });
+    }
 
     if (!passwordRegex.test(password)) {
       return res.status(400).json({ message: 'Password must be at least 8 characters and include uppercase, lowercase, number, and special character.' });
@@ -117,10 +266,14 @@ router.post('/register', upload.single('profilePhoto'), async (req, res) => {
       profilePhoto: req.file ? req.file.path : '',
       height: height || '',
       childrenCount: maritalStatus === 'Widowed' ? (Number(childrenCount) || 0) : 0,
-      community: community || 'Tamil Muslim'
+      community: community || 'Tamil Muslim',
+      isEmailVerified: true
     });
 
     await user.save();
+
+    // Consume the used OTP record so it cannot be reused
+    await EmailOtp.deleteOne({ _id: otpRecord._id }).catch(() => {});
 
     // Create notification for admin
     try {
